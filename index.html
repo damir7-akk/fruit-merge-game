@@ -139,6 +139,39 @@
     height:100%;width:0%;
     background:linear-gradient(90deg, #6fd18c, var(--accent-2));
   }
+
+  /* ---- мобильная раскладка: своё разрешение поля + компактные панели ---- */
+  body.is-mobile .app{
+    flex-direction:column;
+    align-items:center;
+    padding:8px;
+    gap:6px;
+  }
+  body.is-mobile h1{
+    font-size:17px;margin:0 0 6px 0;
+  }
+  body.is-mobile .side-left{
+    order:2; width:100%; max-width:420px;
+  }
+  body.is-mobile .side-left .panel{ padding:6px 8px; }
+  body.is-mobile .side-left .panel h2{ font-size:9px;margin-bottom:4px; }
+  body.is-mobile #tierList{
+    display:flex;flex-direction:row;flex-wrap:wrap;gap:2px;justify-content:center;
+  }
+  body.is-mobile .tier-row{
+    flex-direction:column;width:auto;padding:2px;border-bottom:none;
+  }
+  body.is-mobile .tier-row canvas{ width:26px;height:26px; }
+  body.is-mobile .tier-row .tier-info{ display:none; }
+  body.is-mobile .side{
+    order:3;flex-direction:row;flex-wrap:wrap;width:100%;max-width:420px;
+    gap:6px;justify-content:center;
+  }
+  body.is-mobile .side .panel{ flex:1 1 auto;min-width:76px;padding:6px 8px; }
+  body.is-mobile .side .panel h2{ font-size:9px;margin-bottom:4px; }
+  body.is-mobile .side .panel .value{ font-size:18px; }
+  body.is-mobile .side .controls{ display:none; }
+  body.is-mobile #next{ width:52px;height:52px; }
 </style>
 </head>
 <body>
@@ -192,7 +225,7 @@
       <div class="controls">
         <b>Мышь / &larr; &rarr;</b> позиция<br>
         <b>Клик / Space</b> уронить<br>
-        <b>Палец: веди / отпусти</b> на телефоне<br>
+        <b>Палец: веди</b> — прицел, <b>тап</b> — бросок<br>
         <b>P</b> пауза<br>
         <b>M</b> mute
       </div>
@@ -251,6 +284,25 @@
   const ctx = canvas.getContext('2d');
   const nextCanvas = document.getElementById('next');
   const nctx = nextCanvas.getContext('2d');
+
+  // ================= МОБИЛЬНОЕ РАЗРЕШЕНИЕ =================
+  // На телефоне используем реальные пропорции экрана (390×844 — самый
+  // распространённый CSS-viewport в 2026: iPhone 12/13/14 и близкие Android),
+  // а не растянутую/сжатую десктопную раскладку 420×640. Все игровые
+  // константы ниже (FLOOR, DANGER_Y и т.д.) считаются от размера канваса,
+  // так что подхватывают новое разрешение автоматически.
+  const isMobileDevice = window.matchMedia('(pointer: coarse) and (max-width: 900px)').matches
+    || /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+  if(isMobileDevice){
+    document.body.classList.add('is-mobile');
+    const MOBILE_W = 390, MOBILE_H = 844;
+    canvas.width = MOBILE_W; canvas.height = MOBILE_H;
+    const glCanvasEl = document.getElementById('fruitsGL');
+    glCanvasEl.width = MOBILE_W; glCanvasEl.height = MOBILE_H;
+    const wrapEl = document.querySelector('.board-wrap');
+    wrapEl.style.width = (MOBILE_W + 28) + 'px';
+    wrapEl.style.height = (MOBILE_H + 28) + 'px';
+  }
 
   // иллюстрация фермы (сгенерирована в Canva) — статичная подложка фона,
   // поверх которой рисуется наш анимированный фермер и облака
@@ -1930,8 +1982,14 @@
   });
   canvas.addEventListener('click', ()=>{ ensureAudio(); doDrop(); });
 
-  // ---- сенсорное управление (телефон/планшет): веди пальцем — прицел,
-  // отпусти — бросок фрукта. Работает поверх текущего масштаба сцены (fitToScreen).
+  // ---- сенсорное управление (телефон/планшет): зажатие + движение пальцем
+  // ТОЛЬКО двигает прицел и ничего не бросает при отпускании. Бросок происходит
+  // отдельным нажатием (коротким тапом без сдвига пальца) — так же обновляет
+  // позицию и сразу роняет фрукт. Различаем тап и перетаскивание по сдвигу/времени.
+  const TAP_MOVE_LIMIT = 12; // px в экранных координатах — больше = это уже перетаскивание
+  const TAP_TIME_LIMIT = 350; // ms — дольше = не тап
+  let touchStartCX = 0, touchStartCY = 0, touchStartTime = 0, touchWasDrag = false;
+
   function touchPosX(e){
     const touch = e.touches[0] || e.changedTouches[0];
     const rect = canvas.getBoundingClientRect();
@@ -1941,15 +1999,27 @@
   canvas.addEventListener('touchstart', (e)=>{
     e.preventDefault();
     ensureAudio();
+    const touch = e.touches[0];
+    touchStartCX = touch.clientX; touchStartCY = touch.clientY;
+    touchStartTime = performance.now();
+    touchWasDrag = false;
     pendingX = touchPosX(e);
   }, {passive:false});
   canvas.addEventListener('touchmove', (e)=>{
     e.preventDefault();
+    const touch = e.touches[0];
+    const dist = Math.hypot(touch.clientX - touchStartCX, touch.clientY - touchStartCY);
+    if(dist > TAP_MOVE_LIMIT) touchWasDrag = true;
     pendingX = touchPosX(e);
   }, {passive:false});
   canvas.addEventListener('touchend', (e)=>{
     e.preventDefault();
-    doDrop();
+    const heldFor = performance.now() - touchStartTime;
+    // бросаем только если это был короткий тап без перетаскивания —
+    // если палец двигали (прицеливались), отпускание просто заканчивает прицел
+    if(!touchWasDrag && heldFor < TAP_TIME_LIMIT){
+      doDrop();
+    }
   }, {passive:false});
 
   document.addEventListener('keydown', (e)=>{
